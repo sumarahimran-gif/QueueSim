@@ -1,0 +1,127 @@
+<!doctype html><html><head><meta charset="utf-8"><title>Queue Simulation System</title>
+<style>
+body{font-family:Segoe UI,Arial,sans-serif;margin:0;background:#f4f6f8;color:#1c2733}
+header{background:#1f4e79;color:#fff;padding:14px 24px;font-size:22px}
+main{max-width:1100px;margin:auto;padding:16px}
+nav button,button{padding:8px 14px;border:0;border-radius:5px;background:#1f4e79;color:#fff;cursor:pointer}
+nav button{background:#cfd9e3;color:#1c2733}nav button.on{background:#1f4e79;color:#fff}
+.box{background:#fff;border-radius:8px;padding:14px;margin-top:12px}
+label{display:inline-block;margin:6px 14px 6px 0;font-size:13px}
+input,select{display:block;padding:5px;margin-top:3px;width:135px}
+table{border-collapse:collapse;width:100%;font-size:13px;margin-top:10px}
+th,td{border:1px solid #d5dde5;padding:4px 8px;text-align:center}th{background:#e8eef4}
+.cards span{display:inline-block;background:#e8eef4;border-radius:6px;padding:8px 14px;margin:4px;font-size:12px}
+.cards b{display:block;font-size:19px}.scroll{max-height:340px;overflow:auto}#err{color:#b00020;font-weight:bold}
+</style></head><body>
+<header>Queuing Model and Simulation System (C#)</header><main>
+<nav><button id="tModel" class="on">Queuing Models</button> <button id="tSim">Simulator</button> <button id="tData">Excel Data &amp; Chi-square</button></nav>
+
+<div class="box" id="inputs">
+ <label>Arrival distribution<select id="aType"></select></label>
+ <label>Mean inter-arrival (min)<input id="aMean" type="number" value="5" step="any"></label>
+ <label>Arrival SD<input id="aSd" type="number" value="2" step="any"></label><br>
+ <label>Service distribution<select id="sType"></select></label>
+ <label>Mean service (min)<input id="sMean" type="number" value="4" step="any"></label>
+ <label>Service SD<input id="sSd" type="number" value="2" step="any"></label><br>
+ <label>Servers<input id="servers" type="number" value="1" min="1"></label>
+ <label>Discipline<select id="disc"><option value="fcfs">Without priority (FCFS)</option><option value="np">Priority, non-preemptive</option><option value="p">Priority, preemptive</option></select></label>
+ <label>Priority shares (1 = high)<input id="shares" value="30,70"></label>
+ <span class="sim" hidden>
+  <label>Customers<input id="count" type="number" value="20"></label>
+  <label>Random seed<input id="seed" type="number" value="1"></label>
+  <label>Data source<select id="source"><option value="random">Random numbers</option><option value="excel">Uploaded Excel data</option></select></label>
+ </span><br>
+ <button id="go">Calculate</button> <button id="export" class="sim" hidden>Export to Excel</button>
+</div>
+
+<div class="box" id="upload" hidden>
+ <label>Excel file (.xlsx) with Arrival Time, Service Time, Priority<input type="file" id="file" accept=".xlsx" style="width:320px"></label>
+ <label>Servers<input id="dServers" type="number" value="1" min="1"></label>
+ <button id="read">Read and test</button>
+</div>
+<p id="err"></p><div id="out"></div>
+</main><script>
+const $ = id => document.getElementById(id);
+let tab = "Model", data = null;
+for (const id of ["aType","sType"])
+  $(id).innerHTML = ["exponential","uniform","normal","gamma"].map(x => `<option>${x}</option>`).join("");
+
+const n = v => (+v).toFixed(3);
+const table = (head, rows) => `<div class="scroll"><table><tr>${head.map(h=>`<th>${h}</th>`).join("")}</tr>${rows.map(r=>`<tr>${r.map(c=>`<td>${c}</td>`).join("")}</tr>`).join("")}</table></div>`;
+const cards = items => `<div class="cards">${items.map(([k,v])=>`<span>${k}<b>${v}</b></span>`).join("")}</div>`;
+
+for (const t of ["Model","Sim","Data"]) $("t"+t).onclick = () => {
+  tab = t; $("out").innerHTML = ""; $("err").textContent = "";
+  for (const u of ["Model","Sim","Data"]) $("t"+u).className = u===t ? "on" : "";
+  $("inputs").hidden = t==="Data"; $("upload").hidden = t!=="Data";
+  document.querySelectorAll(".sim").forEach(e => e.hidden = t!=="Sim");
+  $("go").textContent = t==="Sim" ? "Run simulation" : "Calculate";
+};
+
+function input() {
+  const d = p => ({type:$(p+"Type").value, mean:+$(p+"Mean").value, sd:+$(p+"Sd").value});
+  const shares = $("disc").value==="fcfs" ? [] : $("shares").value.split(",").map(Number);
+  const useData = tab==="Sim" && $("source").value==="excel";
+  if (useData && !data) throw new Error("First upload a file in the Excel Data tab.");
+  return {arrival:d("a"), service:d("s"), servers:+$("servers").value, shares,
+    discipline:$("disc").value, customers:+$("count").value, seed:+$("seed").value, data:useData?data:[]};
+}
+
+async function call(url, options) {
+  const r = await fetch(url, options);
+  if (!r.ok) throw new Error((await r.text()).replace(/^"|"$/g,"") || "Request failed");
+  return r;
+}
+const json = body => ({method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(body)});
+async function guard(work) { $("err").textContent = ""; try { await work(); } catch(e) { $("out").innerHTML=""; $("err").textContent = e.message; } }
+
+$("go").onclick = () => guard(async () => {
+  if (tab==="Model") {
+    if ($("disc").value==="p") throw new Error("Preemptive priority is available in the Simulator tab.");
+    const m = await (await call("/api/model", json(input()))).json();
+    $("out").innerHTML = `<div class="box"><h3>Model ${m.model} ${m.exact?"(exact formulas)":"(approximate formulas)"}</h3>` +
+      cards([["λ (per min)",n(m.lambda)],["µ (per min)",n(m.mu)],["Utilisation ρ",n(m.rho)],["P0",m.p0==null?"-":n(m.p0)],
+        ["P(wait), M/M/c",n(m.pWait)],["Lq",n(m.lq)],["Wq (min)",n(m.wq)],["W (min)",n(m.w)],["L",n(m.l)]]) +
+      (m.classes.length ? "<h3>With priority (non-preemptive)</h3>" + table(["Priority","Lq","Wq","W","L"],
+        m.classes.map(c=>[c.priority,n(c.lq),n(c.wq),n(c.w),n(c.l)])) : "") + "</div>";
+  } else {
+    const s = await (await call("/api/simulate", json(input()))).json();
+    $("out").innerHTML = `<div class="box">` + cards([["Avg wait Wq",n(s.wq)],["Avg time in system W",n(s.w)],["Lq",n(s.lq)],["L",n(s.l)],
+      ["Server utilisation",n(s.utilisation)],["P(wait)",n(s.pWait)],["Avg response",n(s.response)]]) +
+      "<h3>Gantt chart (first 30 service blocks; C = customer)</h3>" + gantt(s.gantt) +
+      "<h3>By priority</h3>" + table(["Priority","Customers","Wq","W"], s.classes.map(c=>[c.priority,c.count,n(c.wq),n(c.w)])) +
+      "<h3>Simulation table</h3>" + table(["No.","Priority","Arrival","Service","Start","End","Wait","Turnaround","Response"],
+        s.customers.map(c=>[c.id,c.priority,n(c.arrival),n(c.service),n(c.start),n(c.end),n(c.wait),n(c.turnaround),n(c.response)])) + "</div>";
+  }
+});
+
+function gantt(all) {
+  const part = all.slice(0,30); if (!part.length) return "";
+  const first = part[0].from, last = Math.max(...part.map(g=>g.to)), servers = Math.max(...all.map(g=>g.server));
+  const x = t => 60 + (t-first)/(last-first)*980, colors = ["#c0504d","#1f4e79","#5b9b4a","#8064a2"];
+  let svg = `<svg viewBox="0 0 1060 ${servers*34+22}" width="100%">`;
+  for (let s=1;s<=servers;s++) svg += `<text x="0" y="${s*34-12}" font-size="12">Server ${s}</text>`;
+  for (const g of part) svg += `<rect x="${x(g.from)}" y="${g.server*34-30}" width="${Math.max(1,x(g.to)-x(g.from))}" height="28" fill="${colors[(g.priority-1)%4]}" stroke="#fff"/>` +
+    (x(g.to)-x(g.from)>24 ? `<text x="${x(g.from)+3}" y="${g.server*34-12}" fill="#fff" font-size="11">C${g.customer}</text>` : "");
+  return svg + `<text x="60" y="${servers*34+16}" font-size="11">${n(first)} min</text><text x="960" y="${servers*34+16}" font-size="11">${n(last)} min</text></svg>`;
+}
+
+$("export").onclick = () => guard(async () => {
+  const blob = await (await call("/api/export", json(input()))).blob();
+  const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = "simulation.xlsx"; a.click();
+});
+
+$("read").onclick = () => guard(async () => {
+  if (!$("file").files[0]) throw new Error("Choose an Excel file first.");
+  const form = new FormData(); form.append("file",$("file").files[0]); form.append("servers",$("dServers").value);
+  const r = await (await call("/api/excel",{method:"POST",body:form})).json(); data = r.rows;
+  const fit = f => `<h3>${f.name}: ${f.exponential?"Exponential fits (M)":"Exponential rejected (G)"}</h3>` +
+    cards([["n",f.n],["Mean",n(f.mean)],["SD",n(f.sd)],["χ² calculated",n(f.chiSquare)],["χ² critical (df=4, 5%)",f.critical]]) +
+    table(["Class","Observed","Expected"], f.observed.map((o,i)=>[i+1,o,n(f.expected)]));
+  $("aMean").value = n(r.arrival.mean); $("sMean").value = n(r.service.mean);
+  $("aSd").value = n(r.arrival.sd); $("sSd").value = n(r.service.sd);
+  $("aType").value = r.arrival.exponential?"exponential":"gamma"; $("sType").value = r.service.exponential?"exponential":"gamma";
+  $("servers").value = $("dServers").value;
+  $("out").innerHTML = `<div class="box"><h2>Identified model: ${r.model}</h2>${fit(r.arrival)}${fit(r.service)}</div>`;
+});
+</script></body></html>
